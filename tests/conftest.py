@@ -105,6 +105,10 @@ async def env(monkeypatch, plugin_config):
     context = Context.__new__(Context)
     context.provider_manager = SimpleNamespace(llm_tools=manager)
     context.get_config = lambda umo=None: config
+    context.astrbot_config_mgr = SimpleNamespace(
+        _create_message_config=lambda umo: (copy.deepcopy(config), frozenset())
+    )
+    context.get_locale = AsyncMock(return_value="en-US")
     context.get_all_stars = lambda: list(owners.values())
     context.get_using_tts_provider = lambda umo=None: None
     context.get_using_tts_provider_async = AsyncMock(return_value=None)
@@ -172,14 +176,17 @@ async def env(monkeypatch, plugin_config):
     )
     waking = WakingCheckStage()
     await waking.initialize(pipeline_context)
-    session_class = importlib.import_module(
-        "astrbot.core.star.session_plugin_manager"
-    ).SessionPluginManager
-    monkeypatch.setattr(
-        session_class,
-        "filter_handlers_by_session",
-        AsyncMock(side_effect=lambda event, handlers: handlers),
-    )
+    try:
+        from astrbot.core.star.session_plugin_manager import SessionPluginManager
+    except ModuleNotFoundError as exc:
+        if exc.name != "astrbot.core.star.session_plugin_manager":
+            raise
+    else:
+        monkeypatch.setattr(
+            SessionPluginManager,
+            "filter_handlers_by_session",
+            AsyncMock(side_effect=lambda event, handlers: handlers),
+        )
 
     model_calls = []
 

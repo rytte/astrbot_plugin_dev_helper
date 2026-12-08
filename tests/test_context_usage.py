@@ -10,13 +10,10 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from astrbot.api.message_components import Image
 from astrbot.api.provider import LLMResponse, ProviderRequest
+from astrbot.core.agent import message as agent_message
 from astrbot.core.agent.message import ImageURLPart, Message, TextPart
 from astrbot.core.agent.response import AgentStats
-from astrbot.core.astr_agent_hooks import MAIN_AGENT_HOOKS
 from astrbot.core.pipeline.context_utils import call_event_hook
-from astrbot.core.pipeline.process_stage.method.agent_sub_stages.internal import (
-    InternalAgentSubStage,
-)
 from astrbot.core.provider.entities import TokenUsage
 from astrbot.core.star.star import StarMetadata
 from astrbot.core.star.star_handler import EventType, StarHandlerMetadata
@@ -166,8 +163,36 @@ def usage_env(env):
             conversation.token_usage = token_usage
 
     manager.update_conversation = AsyncMock(side_effect=update)
-    stage = InternalAgentSubStage.__new__(InternalAgentSubStage)
-    stage.conv_manager = manager
+    if hasattr(agent_message, "dump_messages"):
+        from astrbot.core.astr_agent_runtime.history import save_agent_history
+        from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
+
+        hooks = MainAgentHooks()
+
+        async def save(event, request, response, messages):
+            await save_agent_history(
+                req=request,
+                llm_response=response,
+                all_messages=messages,
+                runner_stats=AgentStats(),
+                commit=lambda history, tokens: update(
+                    event.unified_msg_origin, request.conversation.cid, history, tokens
+                ),
+            )
+    else:
+        from astrbot.core.astr_agent_hooks import MAIN_AGENT_HOOKS
+        from astrbot.core.pipeline.process_stage.method.agent_sub_stages.internal import (
+            InternalAgentSubStage,
+        )
+
+        hooks = MAIN_AGENT_HOOKS
+        stage = InternalAgentSubStage.__new__(InternalAgentSubStage)
+        stage.conv_manager = manager
+
+        async def save(event, request, response, messages):
+            await stage._save_to_history(
+                event, request, response, messages, AgentStats()
+            )
 
     async def turn(
         index,
@@ -224,13 +249,11 @@ def usage_env(env):
         )
 
         async def done():
-            await MAIN_AGENT_HOOKS.on_agent_done(run_context, response)
+            await hooks.on_agent_done(run_context, response)
             if duplicate:
-                await MAIN_AGENT_HOOKS.on_agent_done(run_context, response)
+                await hooks.on_agent_done(run_context, response)
             if persist:
-                await stage._save_to_history(
-                    event, request, response, messages, AgentStats()
-                )
+                await save(event, request, response, messages)
 
         await asyncio.create_task(done())
         return event, request, run_context, response
@@ -363,6 +386,113 @@ async def test_media_finalization_precedes_usage_anchor(usage_env, tool_image):
     assert "private-image" not in json.dumps(env.usage_storage)
 
 
+@pytest.mark.skipif(
+    not hasattr(agent_message, "dump_messages"),
+    reason="AstrBot 4.30 event-backed conversation history",
+)
+async def test_ctx_matches_event_history_with_temporary_content_and_continuation(
+    usage_env, tmp_path
+):
+    from astrbot.core.astr_agent_runtime.history import (
+        ConversationHistoryObserver,
+        save_agent_history,
+    )
+    from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
+    from astrbot.core.conversation_mgr import ConversationManager
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    env = usage_env
+    event = env.event()
+    origin = event.unified_msg_origin
+    db = SQLiteDatabase(str(tmp_path / "event-history.db"))
+    try:
+        await db.initialize()
+        manager = ConversationManager(db)
+        stored = await db.create_conversation(
+            user_id=origin,
+            platform_id=event.get_platform_id(),
+            content=[{"role": "user", "content": "older question"}],
+        )
+        cid = stored.conversation_id
+        manager.session_conversations[origin] = cid
+        env.context.conversation_manager = manager
+        request = ProviderRequest(
+            conversation=await manager.get_conversation(origin, cid)
+        )
+        writer = await manager.create_event_writer(
+            cid, unified_msg_origin=origin, link_display=False
+        )
+        observer = ConversationHistoryObserver(writer, request)
+        await call_event_hook(
+            event, EventType.OnLLMRequestEvent, request, context_observer=observer
+        )
+        await writer.start_turn({"umo": origin})
+        temporary_tool = Message(
+            role="tool", content="temporary tool", tool_call_id="t"
+        )
+        temporary_tool._no_save = True
+        continuation = Message(
+            role="user",
+            content=[
+                TextPart(text="follow-up"),
+                TextPart(text="hidden").mark_as_temp(),
+            ],
+        )
+        continuation._turn_continuation = True
+        response = LLMResponse(
+            role="assistant", completion_text="answer", usage=TokenUsage(100, 10, 5)
+        )
+        messages = [
+            Message(role="system", content="system prompt"),
+            Message(role="user", content="older question"),
+            Message(role="user", content="new question"),
+            temporary_tool,
+            continuation,
+            Message(role="assistant", content="answer"),
+        ]
+        runtime_context = SimpleNamespace(
+            context=SimpleNamespace(event=event), messages=messages
+        )
+        observer.runtime_context = runtime_context
+        await MainAgentHooks(context_observer=observer).on_agent_done(
+            runtime_context, response
+        )
+
+        async def unexpected_commit(*args):
+            pytest.fail("Expected writes through the conversation event journal")
+
+        assert await save_agent_history(
+            req=request,
+            llm_response=response,
+            all_messages=messages,
+            runner_stats=AgentStats(),
+            commit=unexpected_commit,
+            writer=writer,
+        )
+        await writer.finish_turn("completed")
+        history = json.loads((await manager.get_conversation(origin, cid)).history)
+        assert [item["role"] for item in history] == [
+            "user",
+            "user",
+            "user",
+            "assistant",
+        ]
+        assert history[-2]["_turn_continuation"] is True
+        assert history[-2]["content"] == [{"type": "text", "text": "follow-up"}]
+        record = next(iter(env.usage_storage.values()))["records"][0]
+        # Starts with the real user turn, not the steer.
+        assert len(record["anchor"]) == 3
+
+        env.plugin.context_usage = ContextUsage(env.plugin)
+        query = env.event("/ctx --text", admin=False)
+        await env.scheduler.execute(query)
+        text = "".join(query.sent)
+        assert "第 1 轮" in text and "输入：110" in text
+        assert "new question" not in text and "answer" not in text
+    finally:
+        await db.engine.dispose()
+
+
 async def test_unknown_round_does_not_reuse_previous_usage(usage_env):
     env = usage_env
     await env.turn(1)
@@ -421,10 +551,14 @@ async def test_failed_reset_and_ordinary_commands_preserve_records(
     env = usage_env
     await env.turn(1)
     before = copy.deepcopy(env.usage_storage)
-    env.context.get_using_provider_async = AsyncMock(return_value=None)
+    env.context.get_using_provider_async = AsyncMock(return_value=object())
+    env.context.conversation_manager.update_conversation.side_effect = RuntimeError(
+        "reset failed to save"
+    )
     monkeypatch.setattr(commands.sp, "get_async", AsyncMock(return_value={}))
     event = env.event("/reset")
-    await commands.ConversationCommands(env.context).reset(event)
+    with pytest.raises(RuntimeError, match="reset failed to save"):
+        await commands.ConversationCommands(env.context).reset(event)
     assert not event.get_extra("_clean_group_context_session", False)
     await call_event_hook(event, EventType.OnAfterMessageSentEvent)
     assert env.usage_storage == before

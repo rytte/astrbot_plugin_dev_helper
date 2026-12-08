@@ -262,8 +262,6 @@ async def test_chatlog_empty_and_missing_do_not_create(env):
     assert "当前对话记录为空" in output(event)
 
 
-
-
 @pytest.mark.parametrize("command", ["dev", "logs", "chatlog", "ctx", "restart"])
 async def test_command_conflicts_fail_initialization_and_diagnostic_execution(
     env, command
@@ -313,11 +311,15 @@ def test_redaction_and_media_summary_do_not_destroy_normal_text():
     assert "hi" in text and "多媒体" in text and "private-image-location" not in text
 
 
+async def test_current_session_isolation_is_resolved_by_core(env):
+    from astrbot.core.event_bus import EventBus
 
-
-async def test_current_session_isolation_is_resolved_by_real_waking_stage(env):
-    env.waking.unique_session = True
+    env.config["platform_settings"]["unique_session"] = True
     event = env.event("/chatlog 1 --text", user="admin", group="group", admin=False)
+    if hasattr(EventBus, "_apply_session_isolation"):
+        EventBus.__new__(EventBus)._apply_session_isolation(event, env.config)
+    else:
+        await env.waking.initialize(env.scheduler.ctx)
     origin = "qq_one:GroupMessage:admin_group"
     manager = env.context.conversation_manager
     manager.get_curr_conversation_id.return_value = "isolated_cid"

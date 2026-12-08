@@ -17,7 +17,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import File, Image
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star
-from astrbot.core.agent.message import dump_messages_with_checkpoints
+from astrbot.core.agent import message as agent_message
 from astrbot.core.desktop_runtime import is_desktop_managed_backend
 from astrbot.core.log import LogQueueHandler
 from astrbot.core.process_restart import restart_process
@@ -54,6 +54,7 @@ HELP = (
 )
 CONFIRM_SECONDS = 60
 TERMINAL_DOT_SECONDS = 10 * 60
+
 
 def output_arguments(arguments: str) -> tuple[list[str], bool]:
     args = arguments.split()
@@ -466,7 +467,6 @@ class Main(Star):
             if event.is_stopped():
                 return
 
-
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command(
         "logs",
@@ -705,25 +705,34 @@ class Main(Star):
         if response.role != "assistant" or ticket["origin"] != event.unified_msg_origin:
             return
         try:
-            messages = [
-                message
-                for message in run_context.messages
-                if not (message.role in {"user", "assistant"} and message._no_save)
-            ]
-            # The last user message and subsequent tool/assistant messages identify
-            # this turn in saved context, including repeated identical answers.
+            if (dump_messages := getattr(agent_message, "dump_messages", None)) is None:
+                # Before 4.30, the native save path only excluded temporary user
+                # and assistant messages and still serialized checkpoints.
+                dump_messages = agent_message.dump_messages_with_checkpoints
+                messages = [
+                    message
+                    for message in run_context.messages
+                    if not (message.role in {"user", "assistant"} and message._no_save)
+                ]
+            else:
+                # The 4.30 event journal keeps temporary messages, but the
+                # conversation history read by /ctx projects them out for all roles.
+                messages = [
+                    message for message in run_context.messages if not message._no_save
+                ]
+            # Runner-generated user messages (tool images, steering) can continue
+            # the same turn; use the initiating user message as the anchor start.
             start = next(
                 (
                     i
                     for i in range(len(messages) - 1, -1, -1)
                     if messages[i].role == "user"
+                    and not getattr(messages[i], "_turn_continuation", False)
                 ),
                 None,
             )
             if start is not None:
-                anchor = history_hashes(
-                    dump_messages_with_checkpoints(messages[start:])
-                )
+                anchor = history_hashes(dump_messages(messages[start:]))
                 await self.context_usage.finish(ticket, anchor, response)
         except Exception:
             self.logger.exception("Failed to record context usage.")

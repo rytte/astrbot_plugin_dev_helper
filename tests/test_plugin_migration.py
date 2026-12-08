@@ -1,4 +1,4 @@
-"""Plugin lifecycle commands belong exclusively to the plugin manager."""
+"""Plugin management commands and tools must not be registered here."""
 
 
 async def test_development_helper_no_longer_registers_plugin_management(env):
@@ -14,3 +14,8 @@ async def test_development_helper_no_longer_registers_plugin_management(env):
         handler.handler_name not in {"plugin_reload", "plugin_remove"}
         for handler in env.registry
     )
+
+
+async def test_removed_persona_tool_is_not_registered(env):
+    assert not hasattr(env.plugin, "persona_tool")
+    assert not env.manager.func_list

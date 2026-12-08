@@ -83,6 +83,7 @@ async def test_restart_rejects_group_and_api_role(restart_env):
 async def test_desktop_restart_runs_only_after_confirmation(restart_env, monkeypatch):
     env, starts = restart_env
     monkeypatch.setattr(env.main, "is_desktop_managed_backend", lambda: True)
+    monkeypatch.setattr(env.main, "os", SimpleNamespace(name="nt"))
     desktop_starts = []
     monkeypatch.setattr(
         env.main, "schedule_desktop_restart", lambda: desktop_starts.append(True)
