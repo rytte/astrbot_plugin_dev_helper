@@ -184,7 +184,7 @@ async def test_logs_empty_no_match_and_unavailable_are_distinct(env, monkeypatch
     event = env.event()
     await env.invoke("logs", event, "warning --text")
     assert "无 WARNING" in output(event)
-    monkeypatch.setattr(env.main.logging.getLogger("astrbot"), "handlers", [])
+    monkeypatch.setattr(env.main.logger, "handlers", [])
     event = env.event()
     await env.invoke("logs", event, "--text")
     assert "日志源不可用" in output(event)

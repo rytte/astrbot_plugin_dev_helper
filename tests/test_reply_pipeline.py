@@ -11,9 +11,7 @@ from astrbot.core.star.star import StarMetadata
 from astrbot.core.star.star_handler import EventType, StarHandlerMetadata
 
 
-@pytest.mark.parametrize(
-    "command", ["/logs 1 --text", "/chatlog 1 --text"]
-)
+@pytest.mark.parametrize("command", ["/logs 1 --text", "/chatlog 1 --text"])
 @pytest.mark.parametrize(
     "platform_name,threshold,forwarded",
     [("aiocqhttp", 1500, True), ("aiocqhttp", 40000, False), ("telegram", 1500, False)],

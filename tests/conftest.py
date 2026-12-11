@@ -4,7 +4,6 @@ import copy
 import functools
 import importlib
 import json
-import logging
 import os
 import sys
 import tempfile
@@ -20,6 +19,7 @@ sys.path.insert(0, str(ASTRBOT_SOURCE))
 sys.path.insert(0, str(PLUGIN_DIR.parent))
 os.environ["ASTRBOT_ROOT"] = tempfile.mkdtemp(prefix="dev-helper-tests-")
 
+from astrbot.api import logger  # noqa: E402
 from astrbot.api.event import AstrMessageEvent  # noqa: E402
 from astrbot.api.message_components import Node, Plain  # noqa: E402
 from astrbot.core.config.astrbot_config import AstrBotConfig  # noqa: E402
@@ -170,7 +170,7 @@ async def env(monkeypatch, plugin_config):
 
     broker = LogBroker()
     log_handler = LogQueueHandler(broker)
-    monkeypatch.setattr(logging.getLogger("astrbot"), "handlers", [log_handler])
+    monkeypatch.setattr(logger, "handlers", [log_handler])
     pipeline_context = PipelineContext(
         config, SimpleNamespace(context=context), "default"
     )

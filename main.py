@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import os
 import tempfile
 import threading
@@ -12,7 +11,7 @@ import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from astrbot.api import AstrBotConfig
+from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import File, Image
 from astrbot.api.provider import ProviderRequest
@@ -501,7 +500,7 @@ class Main(Star):
             )
             brokers = {
                 id(handler.log_broker): handler.log_broker
-                for handler in logging.getLogger("astrbot").handlers
+                for handler in logger.handlers
                 if isinstance(handler, LogQueueHandler)
             }
             if len(brokers) != 1:
